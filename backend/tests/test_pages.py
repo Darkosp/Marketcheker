@@ -492,6 +492,21 @@ async def test_htmx_requests_skip_the_landing(client: AsyncClient) -> None:
 
 
 # ==========================================================================
+# Заглавија што ги бара секој прелистувач, не само Caddy
+# ==========================================================================
+async def test_the_app_sets_the_security_headers_itself(
+    client: AsyncClient,
+) -> None:
+    """На Render пред апликацијата нема Caddy, а заглавијата не смеат да
+    зависат од тоа каде е распоредена.
+    """
+    headers = (await client.get("/")).headers
+    assert headers["x-content-type-options"] == "nosniff"
+    assert headers["x-frame-options"] == "DENY"
+    assert headers["referrer-policy"] == "strict-origin-when-cross-origin"
+
+
+# ==========================================================================
 # Упатство
 # ==========================================================================
 async def test_the_guide_opens(client: AsyncClient) -> None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -31,10 +31,24 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings.app_env,
         settings.scheduler_timezone,
     )
+    if settings.is_production and not settings.mail_enabled:
+        # Намерно дозволено со MAIL_REQUIRED=false. Мора да се види во
+        # дневникот: страницата работи, но никој не може да се најави.
+        log.warning(
+            "ПОШТАТА НЕ Е НАМЕСТЕНА - сметките се исклучени. "
+            "Постави SMTP_HOST и MAIL_REQUIRED=true за да се вклучат."
+        )
     # Табелите ги создава Alembic (`alembic upgrade head`), не апликацијата.
     yield
     await dispose_engine()
     log.info("DARBOX Marketchecker запре")
+
+
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+}
 
 
 def create_app() -> FastAPI:
@@ -48,6 +62,17 @@ def create_app() -> FastAPI:
         docs_url=None if settings.is_production else "/docs",
         redoc_url=None,
     )
+
+    # Безбедносните заглавија ги поставува апликацијата, не само Caddy:
+    # на Render пред неа нема Caddy, а заглавијата не смеат да зависат од
+    # тоа каде е распоредена. `setdefault` ги остава оние што ги поставил
+    # обратниот прокси, за да не се дуплираат.
+    @app.middleware("http")
+    async def _security_headers(request: Request, call_next):
+        response = await call_next(request)
+        for name, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(name, value)
+        return response
 
     # Страницата со попусти е 70-80 KB чист текст и се собира на околу
     # десеттина. На телефон со слаба врска тоа е разликата меѓу „веднаш" и

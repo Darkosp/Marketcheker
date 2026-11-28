@@ -16,10 +16,11 @@
 	@pages not path /static/*
 	header @pages Cache-Control "no-cache"
 
+	# Безбедносните заглавија (nosniff, X-Frame-Options, Referrer-Policy) ги
+	# поставува апликацијата сама - на Render пред неа нема Caddy, а
+	# заглавијата не смеат да зависат од тоа каде е распоредена. Овде
+	# останува само бришењето на „Server", што апликацијата не го прави.
 	header {
-		X-Content-Type-Options nosniff
-		X-Frame-Options DENY
-		Referrer-Policy strict-origin-when-cross-origin
 		-Server
 	}
 
