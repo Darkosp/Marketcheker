@@ -1,0 +1,90 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+#
+# Што прави: една веб-апликација (Docker) и една PostgreSQL база. Caddy,
+# резервните копии и закажувачот од docker-compose.prod.yml овде ги нема -
+# HTTPS го дава Render, копиите ги дава планот, а дневното читање оди преку
+# GitHub Actions (.github/workflows/daily-read.yml), зашто бесплатниот план
+# нема ниту cron ниту background worker.
+#
+# Како се пушта: Render Dashboard → New → Blueprint → избери го репото.
+# Чекор по чекор: docs/render.md
+#
+# За платен план: смени `plan` на `0.5c-512mb`, врати го `preDeployCommand`
+# и додај background worker за `python -m app.scheduler` (види docs/render.md).
+
+databases:
+  - name: marketchecker-db
+    databaseName: marketchecker
+    user: marketchecker
+    plan: free # бесплатната база истекува по 30 дена и има 1 GB
+    region: frankfurt
+    postgresMajorVersion: "17"
+
+services:
+  - type: web
+    name: marketchecker
+    runtime: docker
+    plan: free # заспива по 15 мин неактивност и се буди за ~1 мин
+    region: frankfurt
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    # Миграциите се вртат во контејнерот пред uvicorn - бесплатниот план
+    # нема pre-deploy команда. Скриптата е во репото, не е магија овде.
+    dockerCommand: sh /app/scripts/render_start.sh
+    healthCheckPath: /health
+    # Деплојот го покренува CI по зелени тестови (RENDER_DEPLOY_HOOK), не
+    # секој push. Така црвен тест не стига до живо.
+    autoDeploy: false
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: POSTGRES_HOST
+        fromDatabase:
+          name: marketchecker-db
+          property: host
+      - key: POSTGRES_PORT
+        fromDatabase:
+          name: marketchecker-db
+          property: port
+      - key: POSTGRES_USER
+        fromDatabase:
+          name: marketchecker-db
+          property: user
+      - key: POSTGRES_PASSWORD
+        fromDatabase:
+          name: marketchecker-db
+          property: password
+      - key: POSTGRES_DB
+        fromDatabase:
+          name: marketchecker-db
+          property: database
+      # Само домаќинот - апликацијата сама додава https:// ако нема шема.
+      - key: PUBLIC_URL
+        fromService:
+          name: marketchecker
+          type: web
+          property: host
+      # Без закажувач во апликацијата: на бесплатниот план нема worker, а
+      # втора копија на закажувачот би читала двапати. Читањето оди од
+      # GitHub Actions.
+      - key: SCHEDULER_ENABLED
+        value: "false"
+      # Поштата е изборна овде: бесплатниот план ги блокира излезните
+      # порти 25/465/587. Ако имаш SMTP што работи на 2525, внеси ги
+      # податоците и постави MAIL_REQUIRED=true.
+      - key: MAIL_REQUIRED
+        value: "false"
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "2525"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: LOG_LEVEL
+        value: INFO

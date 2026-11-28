@@ -1,0 +1,116 @@
+# Дневно читање на ценовниците - наместо закажувачот во compose.
+#
+# Зошто од GitHub, а не од Render: бесплатниот план Render нема ниту cron
+# ниту background worker. Читањето е само Python скрипта што зборува со
+# базата, па може да работи и од раннер - со надворешната врска кон неа.
+#
+# Што ти треба (еднаш):
+#   1. Render Dashboard → базата → Connect → External Database URL
+#   2. GitHub → Settings → Secrets and variables → Actions → New secret
+#      RENDER_DATABASE_URL = таа врска (со ?sslmode=require)
+#
+# Часовникот: 09:00 UTC е 11:00 во Скопје во летно време, 10:00 во зимно.
+# Тоа е намерно - Рамстор ажурира во 4:00, КАМ околу 5:50, Веро околу 7:00,
+# па 10-11 часот е со добра резерва.
+name: Дневно читање
+
+on:
+  schedule:
+    - cron: "0 9 * * *"
+  workflow_dispatch:
+    inputs:
+      odnovo:
+        description: "Прочитај ги сите продавници одново, не само недостасаните"
+        type: boolean
+        default: false
+
+# Никогаш две читања истовремено; второто чека, не се прескокнува.
+concurrency:
+  group: dnevno-citanje
+  cancel-in-progress: false
+
+jobs:
+  citaj:
+    name: Прочитај ги ценовниците
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Дали е наместена врската кон базата?
+        id: configured
+        env:
+          URL: ${{ secrets.RENDER_DATABASE_URL }}
+        run: |
+          if [ -n "$URL" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::RENDER_DATABASE_URL не е поставен - читањето се прескокнува. Види docs/render.md."
+          fi
+
+      - uses: actions/setup-python@v5
+        if: steps.configured.outputs.ready == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Инсталирај зависности
+        if: steps.configured.outputs.ready == 'true'
+        run: pip install -r requirements.txt
+
+      # Една тајна наместо пет: ја распарчуваме врската од Render.
+      - name: Постави ја врската кон базата
+        if: steps.configured.outputs.ready == 'true'
+        env:
+          URL: ${{ secrets.RENDER_DATABASE_URL }}
+        run: |
+          python - <<'PY'
+          import os
+          from urllib.parse import urlparse
+
+          url = os.environ["URL"].replace("postgresql+asyncpg://", "postgresql://")
+          parsed = urlparse(url)
+          values = {
+              "POSTGRES_HOST": parsed.hostname,
+              "POSTGRES_PORT": parsed.port or 5432,
+              "POSTGRES_USER": parsed.username,
+              "POSTGRES_PASSWORD": parsed.password,
+              "POSTGRES_DB": parsed.path.lstrip("/"),
+              # Надвор од Render, TLS е задолжителен.
+              "POSTGRES_SSL": "true" if "sslmode=require" in url else "false",
+              # Не е сервер: чита само. Затоа не важи production-проверката
+              # за тајни и пошта; тајната тука не потпишува ништо.
+              "APP_ENV": "development",
+              "SECRET_KEY": "dnevno-citanje-od-github-ne-e-tajna",
+          }
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              for key, value in values.items():
+                  env.write(f"{key}={value}\n")
+          print("Врската е поставена.")
+          PY
+
+      - name: Миграции (идемпотентни)
+        if: steps.configured.outputs.ready == 'true'
+        working-directory: backend
+        run: alembic upgrade head
+
+      - name: Прочитај ги ценовниците
+        if: steps.configured.outputs.ready == 'true'
+        working-directory: backend
+        env:
+          ODNOVO: ${{ inputs.odnovo || false }}
+        run: |
+          if [ "$ODNOVO" = "true" ]; then
+            python -m app.cli citaj --odnovo
+          else
+            python -m app.cli citaj
+          fi
+
+      - name: Состојба за денес
+        if: always() && steps.configured.outputs.ready == 'true'
+        working-directory: backend
+        continue-on-error: true
+        run: python -m app.cli izvestaj

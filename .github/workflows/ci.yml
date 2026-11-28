@@ -1,0 +1,148 @@
+# CI: секој push и секој PR.
+#
+# Она што се проверува е она што навистина може да се скрши:
+#   - кодот (ruff), миграциите (alembic check), тестовите (pytest со жива
+#     PostgreSQL), и дека продукциската слика сè уште се гради.
+#
+# Тестовите читаат ПОДГОТОВЕНИ податоци, никогаш живи сајтови: страниците
+# што покажуваат содржина (почетната, изборот, пребарувањето) бараат
+# производи во базата, па `scripts/seed_demo_data.py` ги полни пред pytest.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Нов push на истата гранка го откажува претходното вртење.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Тестови и lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: marketchecker
+          POSTGRES_USER: marketchecker
+          POSTGRES_PASSWORD: ci-lozinka-ne-e-tajna
+          POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C.UTF-8"
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U marketchecker -d marketchecker"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      APP_ENV: test
+      SECRET_KEY: ci-secret-key-dolga-najmalku-16
+      POSTGRES_DB: marketchecker
+      POSTGRES_USER: marketchecker
+      POSTGRES_PASSWORD: ci-lozinka-ne-e-tajna
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: 5432
+      # Во CI поштата е исклучена: тестовите не смеат да праќаат писма.
+      SMTP_HOST: ""
+      PYTHONPATH: ${{ github.workspace }}/backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Инсталирај зависности
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Lint
+        working-directory: backend
+        run: ruff check .
+
+      # Тестовите имаат своја база (`marketchecker_test`), за да не ги
+      # препишуваат податоците што ги полни следниот чекор.
+      - name: Направи тест-база
+        run: |
+          psql "postgresql://marketchecker:ci-lozinka-ne-e-tajna@localhost:5432/marketchecker" \
+            -c "CREATE DATABASE marketchecker_test"
+
+      - name: Миграции
+        working-directory: backend
+        run: alembic upgrade head
+
+      # Порта за дрифт: моделите и миграциите мора да кажуваат исто.
+      - name: Миграциите се совпаѓаат со моделите
+        working-directory: backend
+        run: alembic check
+
+      - name: Демонстрациски ценовник
+        working-directory: backend
+        run: python scripts/seed_demo_data.py
+
+      - name: Тестови
+        working-directory: backend
+        run: pytest
+
+  image:
+    name: Продукциска слика
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Изгради ја сликата што оди на сервер
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          target: prod
+          push: false
+          tags: marketchecker:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Деплој на Render
+    # Само на main, и само ако тестовите и сликата поминале.
+    needs: [tests, image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Дали е наместен deploy hook?
+        id: hook
+        run: |
+          if [ -n "${{ secrets.RENDER_DEPLOY_HOOK }}" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Што недостасува
+        if: steps.hook.outputs.ready != 'true'
+        run: |
+          echo "::notice::RENDER_DEPLOY_HOOK не е поставен - деплојот се прескокнува."
+          echo "Види docs/render.md, чекор „Автоматски деплој од CI\"."
+
+      - name: Повикај го Render deploy hook
+        if: steps.hook.outputs.ready == 'true'
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        # Миграциите ги врти контејнерот при старт (scripts/render_start.sh):
+        # бесплатниот план на Render нема pre-deploy команда.
+        run: |
+          curl -fsSL -X POST "$RENDER_DEPLOY_HOOK"
+          echo "Render го прими барањето за деплој."
