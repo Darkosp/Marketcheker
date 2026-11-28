@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 90
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Дали е наместена врската кон базата?
         id: configured
@@ -50,7 +50,7 @@ jobs:
             echo "::notice::RENDER_DATABASE_URL не е поставен - читањето се прескокнува. Види docs/render.md."
           fi
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: steps.configured.outputs.ready == 'true'
         with:
           python-version: "3.12"
@@ -69,18 +69,22 @@ jobs:
         run: |
           python - <<'PY'
           import os
-          from urllib.parse import urlparse
+          from urllib.parse import parse_qs, unquote, urlparse
 
           url = os.environ["URL"].replace("postgresql+asyncpg://", "postgresql://")
           parsed = urlparse(url)
+          sslmode = (parse_qs(parsed.query).get("sslmode") or ["require"])[0]
           values = {
               "POSTGRES_HOST": parsed.hostname,
               "POSTGRES_PORT": parsed.port or 5432,
-              "POSTGRES_USER": parsed.username,
-              "POSTGRES_PASSWORD": parsed.password,
-              "POSTGRES_DB": parsed.path.lstrip("/"),
-              # Надвор од Render, TLS е задолжителен.
-              "POSTGRES_SSL": "true" if "sslmode=require" in url else "false",
+              # Лозинката од Render може да има %-кодирани знаци.
+              "POSTGRES_USER": unquote(parsed.username or ""),
+              "POSTGRES_PASSWORD": unquote(parsed.password or ""),
+              "POSTGRES_DB": unquote(parsed.path.lstrip("/")),
+              # Надвор од Render, TLS е задолжителен. `sslmode=disable` се
+              # почитува само за да се види јасна грешка од Render, не тивка
+              # врска без шифрирање.
+              "POSTGRES_SSL": "false" if sslmode == "disable" else "true",
               # Не е сервер: чита само. Затоа не важи production-проверката
               # за тајни и пошта; тајната тука не потпишува ништо.
               "APP_ENV": "development",
