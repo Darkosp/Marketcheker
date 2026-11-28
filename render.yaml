@@ -71,20 +71,11 @@ services:
       # GitHub Actions.
       - key: SCHEDULER_ENABLED
         value: "false"
-      # Поштата е изборна овде: бесплатниот план ги блокира излезните
-      # порти 25/465/587. Ако имаш SMTP што работи на 2525, внеси ги
-      # податоците и постави MAIL_REQUIRED=true.
+      # Поштата НАМЕРНО не е тука: бесплатниот план ги блокира излезните
+      # порти 25/465/587, па сметките се исклучени и страниците го кажуваат
+      # тоа. Кога ќе преминеш на платен план, додај SMTP_HOST/PORT/USER/
+      # PASSWORD/FROM во Environment и постави MAIL_REQUIRED=true.
       - key: MAIL_REQUIRED
         value: "false"
-      - key: SMTP_HOST
-        sync: false
-      - key: SMTP_PORT
-        value: "2525"
-      - key: SMTP_USER
-        sync: false
-      - key: SMTP_PASSWORD
-        sync: false
-      - key: SMTP_FROM
-        sync: false
       - key: LOG_LEVEL
         value: INFO

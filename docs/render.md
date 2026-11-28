@@ -28,9 +28,9 @@
 
 1. <https://dashboard.render.com> → **New** → **Blueprint**
 2. Избери го репото `Darkosp/Marketcheker`, гранка `main`
-3. Render го чита `render.yaml` и бара да потврдиш. Ќе побара вредности за
-   `SMTP_*` (означени `sync: false`) - **можеш да ги оставиш празни**, зашто
-   на бесплатниот план поштата и така не работи.
+3. Render го чита `render.yaml` и бара да потврдиш. Нема ништо да
+   пополнуваш - тајните што ги дава Render (`SECRET_KEY`, лозинката на
+   базата) се создаваат сами.
 4. **Apply**
 
 Се создаваат `marketchecker-db` и `marketchecker`. Првиот деплој трае
