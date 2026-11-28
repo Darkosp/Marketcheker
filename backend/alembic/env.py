@@ -29,9 +29,16 @@ target_metadata = Base.metadata
 config.set_main_option("sqlalchemy.url", get_settings().database_url)
 
 
+# Индекси што миграцијата ги создава со чист SQL: `CONCURRENTLY` не може
+# внатре во трансакција, а pg_trgm бара екстензија - затоа ги нема во
+# Base.metadata. Без овој список `alembic check` секогаш пријавува „отстранет
+# индекс" и не може да биде порта во CI.
+RAW_SQL_INDEXES = frozenset({"ix_price_row_day", "ix_product_name_trgm"})
+
+
 def _include_object(obj, name, type_, reflected, compare_to) -> bool:
     """Ги игнорира табелите што не ни припаѓаат (пр. од екстензии)."""
-    return True
+    return not (type_ == "index" and reflected and name in RAW_SQL_INDEXES)
 
 
 def run_migrations_offline() -> None:
@@ -68,6 +75,9 @@ async def run_async_migrations() -> None:
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        # Истите правила како во апликацијата: врска од надвор кон Render
+        # бара TLS, врска внатре во него не.
+        connect_args={"ssl": True} if get_settings().uses_ssl else {},
     )
 
     async with connectable.connect() as connection:
