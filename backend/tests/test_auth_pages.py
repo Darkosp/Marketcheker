@@ -72,6 +72,28 @@ async def test_only_the_address_is_asked_for(db_client: AsyncClient) -> None:
         assert 'name="ime"' not in html, path
 
 
+async def test_accounts_are_declared_off_when_the_server_has_no_mail(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """На Render Free излезните SMTP порти се блокирани, па сметките не
+    можат да работат. Страницата мора да го каже отворено - формулар што
+    ветува писмо што не доаѓа е полош од никаков.
+    """
+    from app.api.routes import auth as auth_routes
+
+    monkeypatch.setattr(auth_routes, "_accounts_off", lambda: True)
+
+    for path in ("/registracija", "/najava"):
+        page = await client.get(path)
+        assert page.status_code == 200, path
+        assert "Сметките се исклучени" in page.text, path
+        assert 'method="post"' not in page.text, path
+
+    posted = await client.post("/registracija", data={"posta": "nov@primer.mk"})
+    assert posted.status_code == 200
+    assert "Сметките се исклучени" in posted.text
+
+
 # ==========================================================================
 # Отворање сметка
 # ==========================================================================

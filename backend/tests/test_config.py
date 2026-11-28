@@ -93,6 +93,17 @@ def test_mail_is_optional_while_developing() -> None:
     assert settings.mail_enabled is False
 
 
+def test_mail_can_be_turned_off_on_purpose() -> None:
+    """Бесплатниот план на Render ги блокира излезните SMTP порти.
+
+    Подобро страница што работи без сметки (и тоа го кажува) отколку
+    апликација што не стартува - но само изрично, со MAIL_REQUIRED=false.
+    """
+    settings = _settings(smtp_host="", mail_required=False)
+    assert settings.is_production is True
+    assert settings.mail_enabled is False
+
+
 def test_mail_counts_as_set_up_when_there_is_a_server() -> None:
     assert _settings().mail_enabled is True
 
@@ -151,3 +162,38 @@ def test_password_with_special_characters_survives_the_dsn() -> None:
     """Лозинка со @ или / би го скршила URL-то кон базата."""
     settings = _settings(postgres_password="loz@inka/so#znaci")
     assert "loz%40inka%2Fso%23znaci" in settings.database_url
+
+
+# ==========================================================================
+# Хостинг: врска дадена како една вредност, и TLS кон базата
+# ==========================================================================
+def test_a_full_database_url_wins_over_the_parts() -> None:
+    """Render, Neon и Supabase даваат една врска; не ја распарчуваме рачно."""
+    settings = _settings(
+        database_dsn="postgres://u:p@dpg-x.render.com:5432/db?sslmode=require"
+    )
+    assert (
+        settings.database_url == "postgresql+asyncpg://u:p@dpg-x.render.com:5432/db"
+    )
+    # `sslmode` не е параметар што asyncpg го разбира - се вади, а TLS се
+    # вклучува одделушно.
+    assert "sslmode" not in settings.database_url
+    assert settings.uses_ssl is True
+
+
+def test_without_a_full_url_the_parts_are_used() -> None:
+    settings = _settings()
+    assert settings.database_url.startswith("postgresql+asyncpg://")
+    assert settings.uses_ssl is False
+
+
+def test_tls_can_be_asked_for_explicitly() -> None:
+    assert _settings(postgres_ssl=True).uses_ssl is True
+
+
+def test_a_host_without_scheme_becomes_https() -> None:
+    """Render blueprint-от дава само домаќин (fromService → host), а линкот
+    што оди по пошта мора да биде апсолутен.
+    """
+    settings = _settings(public_url="marketchecker.onrender.com")
+    assert settings.public_url == "https://marketchecker.onrender.com"

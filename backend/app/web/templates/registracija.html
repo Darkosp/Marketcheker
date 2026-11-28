@@ -12,6 +12,14 @@
       </p>
     </section>
 
+    {% if accounts_off %}
+      <p class="auth-note">
+        <strong>Сметките се исклучени на ова пуштање.</strong> Серверот за
+        пошта не е наместен, а без него адресата не може да се потврди —
+        подобро да го кажеме отколку да ти ветуваме писмо што нема да дојде.
+        Денешните попусти ги гледаш без сметка, на <a href="/">почетната</a>.
+      </p>
+    {% else %}
     <form class="auth-form" method="post" action="/registracija">
       {% if error %}
         <p class="auth-error" role="alert">{{ error }}</p>
@@ -34,6 +42,7 @@
     <p class="auth-switch">
       Веќе имаш сметка? <a href="/najava">Влези</a>
     </p>
+    {% endif %}
 
     <p class="auth-note">
       <strong>Нема лозинка и нема корисничко име.</strong> Адресата се

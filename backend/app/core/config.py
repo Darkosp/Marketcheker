@@ -7,7 +7,7 @@ from typing import Literal
 from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Вредностите од .env.example и сè што личи на нив. На сервер со овие
@@ -34,6 +34,9 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        # Полето `database_dsn` има друго име во околината (DATABASE_URL);
+        # populate_by_name дозволува и едното и другото име, за тестовите.
+        populate_by_name=True,
     )
 
     # ---- Апликација ----
@@ -47,6 +50,15 @@ class Settings(BaseSettings):
     postgres_password: str
     postgres_host: str = "db"
     postgres_port: int = 5432
+    # Целосна врска наместо деловите (во околината е DATABASE_URL), како
+    # што ја даваат Render, Neon, Supabase. Кога е поставена, победува над
+    # POSTGRES_* - освен `POSTGRES_DB` за тест-базата.
+    database_dsn: str = Field(
+        default="", validation_alias=AliasChoices("DATABASE_URL", "DATABASE_DSN")
+    )
+    # TLS кон базата. Render го бара за врски од НАДВОР од него (CI, лаптоп),
+    # а внатре во Render не - таму би бил само трошок.
+    postgres_ssl: bool = False
 
     # ---- Читачи на ценовници (учтиво читање) ----
     scraper_user_agent: str = "Marketchecker/0.1"
@@ -59,6 +71,12 @@ class Settings(BaseSettings):
     # дневникот. Така локалното тестирање не зависи од сервис за пошта, а
     # на production празниот сервер се одбива (види подолу).
     smtp_host: str = ""
+    # Дали поштата е ЗАДОЛЖИТЕЛНА за старт на production. Стандардно да:
+    # без пошта никој не може да се најави. Се гаси само кога серверот
+    # намерно се пушта без сметки - пр. бесплатниот план на Render ги
+    # блокира излезните SMTP порти. Тогаш /registracija и /najava кажуваат
+    # дека сметките се исклучени, наместо да ветуваат писмо што не доаѓа.
+    mail_required: bool = True
     smtp_port: int = Field(default=465, ge=1, le=65535)
     smtp_user: str = ""
     smtp_password: str = ""
@@ -115,7 +133,7 @@ class Settings(BaseSettings):
     @field_validator("scraper_user_agent")
     @classmethod
     def _validate_user_agent(cls, value: str) -> str:
-        """HTTP заглавијата мора да бидат ASCII.
+        """HTTP заглавијата мора бидат ASCII.
 
         Кирилица во SCRAPER_USER_AGENT би крашнала секое барање кон изворите,
         и тоа дури при самото читање. Подобро апликацијата да не стартува.
@@ -126,6 +144,21 @@ class Settings(BaseSettings):
                 "(HTTP заглавијата не поддржуваат кирилица)"
             )
         return value
+
+    @field_validator("public_url")
+    @classmethod
+    def _normalise_public_url(cls, value: str) -> str:
+        """Домаќин без шема добива https://.
+
+        Render blueprint-от знае да го даде само името на домаќинот
+        (`fromService` → host), а линковите во писмата мора да се апсолутни.
+        Без ова линкот за најава би бил „marketchecker.onrender.com/vlez?...",
+        што прелистувачот го отвора како релативна патека.
+        """
+        url = value.strip().rstrip("/")
+        if not url or "://" in url:
+            return url
+        return f"https://{url}"
 
     @model_validator(mode="after")
     def _refuse_placeholder_secrets(self) -> Settings:
@@ -156,11 +189,13 @@ class Settings(BaseSettings):
 
         # Без пошта на сервер нема ни најава: сметката се активира и се
         # отвора само преку линк. Подобро да не стартува отколку луѓето да
-        # останат заклучени надвор.
-        if not self.smtp_host:
+        # останат заклучени надвор. Исклучок е намерното пуштање без сметки
+        # (MAIL_REQUIRED=false), каде страниците тоа го кажуваат отворено.
+        if not self.smtp_host and self.mail_required:
             raise ValueError(
                 "SMTP_HOST мора да биде поставен на production: без пошта "
-                "никој не може да се најави."
+                "никој не може да се најави. Ако сакаш да работи без сметки, "
+                "постави MAIL_REQUIRED=false."
             )
         return self
 
@@ -171,8 +206,35 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
-        """Async DSN за SQLAlchemy/asyncpg."""
+        """Async DSN за SQLAlchemy/asyncpg.
+
+        Ако е даден целосен DSN (`DATABASE_URL`), тој победува - така
+        хостерите што даваат една врска (Render, Neon, Supabase) не бараат
+        рачно распарчување. `sslmode` се вади од URL-то: asyncpg го не
+        разбира како параметар, а TLS се вклучува преку `uses_ssl`.
+        """
+        if self.database_dsn.strip():
+            return self._normalise_dsn(self.database_dsn)
         return self._dsn(self.postgres_db)
+
+    @property
+    def uses_ssl(self) -> bool:
+        """Дали врската кон базата оди со TLS.
+
+        Внатре во Render (и во compose) не оди; од надвор - од CI, од
+        лаптоп - Render го бара со `sslmode=require`.
+        """
+        return self.postgres_ssl or "sslmode=require" in self.database_dsn
+
+    @staticmethod
+    def _normalise_dsn(raw: str) -> str:
+        """`postgres://…?sslmode=require` → `postgresql+asyncpg://…`."""
+        dsn = raw.strip()
+        for prefix in ("postgresql+asyncpg://", "postgresql://", "postgres://"):
+            if dsn.startswith(prefix):
+                dsn = "postgresql+asyncpg://" + dsn[len(prefix) :]
+                break
+        return dsn.split("?", 1)[0]
 
     @property
     def test_database_url(self) -> str:

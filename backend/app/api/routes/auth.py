@@ -36,6 +36,19 @@ def _page(request: Request, template: str, **context) -> HTMLResponse:
     return templates.TemplateResponse(request, template, context)
 
 
+def _accounts_off() -> bool:
+    """Дали сметките се исклучени на ова пуштање.
+
+    На сервер без пошта (MAIL_REQUIRED=false, пр. бесплатен план каде
+    излезните SMTP порти се блокирани) сметка не може да се потврди - значи
+    не може ни да се отвори. Половин работа е да се прикаже формулар што
+    ветува писмо; затоа страницата кажува што е, и попустите остануваат
+    достапни без сметка.
+    """
+    settings = get_settings()
+    return settings.is_production and not settings.mail_enabled
+
+
 async def _send_link(
     request: Request, session: SessionDep, user: User, *, first_time: bool
 ) -> tuple[str, bool]:
@@ -103,7 +116,9 @@ def _forget_cookies(response: Response) -> None:
 async def register_form(request: Request, user: CurrentUser) -> Response:
     if user is not None:
         return RedirectResponse(HOME, status_code=303)
-    return _page(request, "registracija.html", title="Направи сметка")
+    return _page(
+        request, "registracija.html", title="Направи сметка", accounts_off=_accounts_off()
+    )
 
 
 @router.post("/registracija", response_class=HTMLResponse, summary="Нова сметка")
@@ -112,6 +127,16 @@ async def register(
     session: SessionDep,
     posta: str = Form(default=""),
 ) -> Response:
+    if _accounts_off():
+        # Не се создава сметка што не може да се потврди: останува
+        # неактивна засекогаш и само ѝ пречи на вистинската.
+        return _page(
+            request,
+            "registracija.html",
+            title="Направи сметка",
+            accounts_off=True,
+        )
+
     try:
         user = await accounts.register(session, posta)
     except accounts.AccountError as problem:
@@ -136,7 +161,7 @@ async def register(
 async def login_form(request: Request, user: CurrentUser) -> Response:
     if user is not None:
         return RedirectResponse(HOME, status_code=303)
-    return _page(request, "najava.html", title="Влез")
+    return _page(request, "najava.html", title="Влез", accounts_off=_accounts_off())
 
 
 @router.post("/najava", response_class=HTMLResponse, summary="Влез")
@@ -150,6 +175,9 @@ async def login(
     Непотврдената сметка не влегува - ѝ се праќа линкот повторно, зашто
     потврдата на адресата е единственото нешто што се проверува по пошта.
     """
+    if _accounts_off():
+        return _page(request, "najava.html", title="Влез", accounts_off=True)
+
     user = await accounts.authenticate(session, posta)
     if user is None:
         return _page(
