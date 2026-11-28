@@ -34,7 +34,7 @@ services:
     healthCheckPath: /health
     # Деплојот го покренува CI по зелени тестови (RENDER_DEPLOY_HOOK), не
     # секој push. Така црвен тест не стига до живо.
-    autoDeploy: false
+    autoDeployTrigger: "off"
     envVars:
       - key: APP_ENV
         value: production
