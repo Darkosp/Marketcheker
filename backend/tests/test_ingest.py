@@ -5,11 +5,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.catalog import default_grouper
@@ -403,3 +405,43 @@ async def test_empty_pricelist_is_not_a_failure(db_session) -> None:
     assert run.status is RunStatus.EMPTY
     assert run.status is not RunStatus.FAILED
     assert run.error_message
+
+
+# ==========================================================================
+# Првото пуштање на празна база: синџирите тргнуваат НАПОРЕДНО
+# ==========================================================================
+async def test_chains_creating_the_categories_at_once_do_not_collide(
+    db_engine,
+) -> None:
+    """Регресија: на празна база Рамстор ги создаде категориите, а Веро,
+    Кипер, КАМ, Жито, Стокомак и Тамаро паднаа на истиот уникатен индекс.
+
+    Целото прво читање на нов сервер поминуваше само за еден синџир - и тоа
+    е точно денот кога базата е празна, значи ниту еден ден не можеше да се
+    прочита целосно од нула.
+    """
+    maker = async_sessionmaker(db_engine, expire_on_commit=False)
+
+    async def one_chain() -> None:
+        async with maker() as session:
+            await ingest.ensure_categories(session, GROUPS, SUBCATEGORIES)
+            await session.commit()
+
+    await asyncio.gather(*(one_chain() for _ in range(4)))
+
+    async with maker() as session:
+        count = await session.scalar(select(func.count()).select_from(ProductCategory))
+        assert count == len(GROUPS) + len(SUBCATEGORIES)
+
+        # Под-категориите мора да завршат со вистински родител, не со None.
+        children = (
+            await session.scalars(
+                select(ProductCategory).where(ProductCategory.parent_id.is_not(None))
+            )
+        ).all()
+        assert len(children) == len(SUBCATEGORIES)
+        assert all(child.parent_id for child in children)
+
+        # Не остава ништо зад себе: следните тестови гледаат празна база.
+        await session.execute(delete(ProductCategory))
+        await session.commit()

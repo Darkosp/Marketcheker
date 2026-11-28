@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.catalog import default_grouper
@@ -137,34 +138,54 @@ async def run_chain(
     for worker in readers:
         free.put_nowait(worker)
 
-    async def one(ref) -> tuple[RunStatus, int]:
-        """Една продавница, во своја сесија.
+    async def attempt(ref, own_reader) -> tuple[RunStatus, int, str | None]:
+        """Едно читање на една продавница, во своја сесија.
 
         Своја сесија е задолжително: AsyncSession не смее да се дели меѓу
         напоредни задачи. Така и потврдувањето е по продавница - ако
         следната падне, претходните остануваат запишани.
         """
+        async with limit, SessionLocal() as own:
+            own_chain = await own.get(Chain, chain_id)
+            own_categories = {
+                slug: await own.get(ProductCategory, cid)
+                for slug, cid in category_slugs.items()
+            }
+            run = await ingest_store(
+                own,
+                own_reader,
+                own_chain,
+                ref,
+                run_date=run_date,
+                grouper=grouper,
+                categories=own_categories,
+            )
+            status = run.status
+            discounts = run.rows_discount
+            message = run.error_message
+            await own.commit()
+        return status, discounts, message
+
+    async def one(ref) -> tuple[RunStatus, int]:
+        """Една продавница, со еден повторен обид при судир во базата.
+
+        Кога два напоредни читања прв пат го создаваат истиот град или
+        истиот производ, второто паѓа на уникатниот индекс. Трансакцијата
+        на таа продавница се враќа цела назад, па повторното читање е
+        чисто - и евтино, зашто HTTP одговорот е веќе во рака.
+        """
         own_reader = await free.get()
         try:
-            async with limit, SessionLocal() as own:
-                own_chain = await own.get(Chain, chain_id)
-                own_categories = {
-                    slug: await own.get(ProductCategory, cid)
-                    for slug, cid in category_slugs.items()
-                }
-                run = await ingest_store(
-                    own,
-                    own_reader,
-                    own_chain,
-                    ref,
-                    run_date=run_date,
-                    grouper=grouper,
-                    categories=own_categories,
+            try:
+                status, discounts, message = await attempt(ref, own_reader)
+            except IntegrityError:
+                log.warning(
+                    "%s / %s: судир при запишување, читам повторно",
+                    reader.chain_code,
+                    ref.name,
+                    exc_info=True,
                 )
-                status = run.status
-                discounts = run.rows_discount
-                message = run.error_message
-                await own.commit()
+                status, discounts, message = await attempt(ref, own_reader)
         finally:
             free.put_nowait(own_reader)
 

@@ -17,6 +17,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.catalog import Grouper, default_grouper, parse_quantity, unit_price
@@ -121,6 +122,34 @@ async def ensure_store(session: AsyncSession, chain: Chain, ref: StoreRef) -> St
     return store
 
 
+async def _load_categories(session: AsyncSession) -> dict[str, ProductCategory]:
+    """Сите категории по slug, како што се во базата во моментов."""
+    rows = (await session.scalars(select(ProductCategory))).all()
+    return {row.slug: row for row in rows}
+
+
+async def _insert_categories(
+    session: AsyncSession, rows: list[dict[str, object]]
+) -> None:
+    """Вметнува само што недостасува, без да падне ако друг го вметнал.
+
+    Синџирите се читаат напоредно и секој прв пат ги создава категориите.
+    Со обичен INSERT двајцата гледаат празна табела и вториот паѓа на
+    `ix_product_category_slug` - а тоа е токму првото пуштање на празна
+    база, кога еден синџир поминува, а сите други се губат.
+
+    `ON CONFLICT DO NOTHING` го прави вметнувањето безбедно во секој ред:
+    ако некој друг веќе го создал, овој едноставно продолжува.
+    """
+    if not rows:
+        return
+    await session.execute(
+        pg_insert(ProductCategory)
+        .values(rows)
+        .on_conflict_do_nothing(index_elements=["slug"])
+    )
+
+
 async def ensure_categories(
     session: AsyncSession, groups, subcategories
 ) -> dict[str, ProductCategory]:
@@ -129,21 +158,41 @@ async def ensure_categories(
     Групите се без parent; под-категориите се нивни деца. Истата табела
     држи и двете нивоа, па додавање ново ниво не бара миграција.
     """
-    existing = {
-        row.slug: row for row in (await session.scalars(select(ProductCategory))).all()
-    }
+    existing = await _load_categories(session)
+
+    await _insert_categories(
+        session,
+        [
+            {"slug": slug, "name": name, "sort_order": order}
+            for slug, name, order in groups
+            if slug not in existing
+        ],
+    )
+    existing = await _load_categories(session)
 
     for slug, name, order in groups:
         row = existing.get(slug)
-        if row is None:
-            row = ProductCategory(slug=slug, name=name, sort_order=order)
-            session.add(row)
-            existing[slug] = row
-        else:
-            row.name = name
-            row.sort_order = order
-            row.parent_id = None
+        if row is None:  # вметнато, па не се чита - не смее да се случи
+            continue
+        row.name = name
+        row.sort_order = order
+        row.parent_id = None
     await session.flush()
+
+    await _insert_categories(
+        session,
+        [
+            {
+                "slug": slug,
+                "name": name,
+                "sort_order": order,
+                "parent_id": existing[parent_slug].id,
+            }
+            for slug, name, parent_slug, order in subcategories
+            if slug not in existing and parent_slug in existing
+        ],
+    )
+    existing = await _load_categories(session)
 
     for slug, name, parent_slug, order in subcategories:
         parent = existing.get(parent_slug)
@@ -152,15 +201,10 @@ async def ensure_categories(
             continue
         row = existing.get(slug)
         if row is None:
-            row = ProductCategory(
-                slug=slug, name=name, sort_order=order, parent_id=parent.id
-            )
-            session.add(row)
-            existing[slug] = row
-        else:
-            row.name = name
-            row.sort_order = order
-            row.parent_id = parent.id
+            continue
+        row.name = name
+        row.sort_order = order
+        row.parent_id = parent.id
     await session.flush()
     return existing
 
